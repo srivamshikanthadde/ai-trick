@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>OMNI-SCAN · AI Party Oracle</title>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<style>
+  :root{
+    --bg:#05070f; --panel:#0b1220; --line:#1c2b44; --cyan:#22d3ee; --green:#34d399;
+    --red:#f43f5e; --amber:#fbbf24; --txt:#e2e8f0; --dim:#64748b;
+  }
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+  #app{height:100%;display:flex;flex-direction:column}
+  .glow{text-shadow:0 0 18px rgba(34,211,238,.55)}
+  /* ---------- LANDING ---------- */
+  #landing{flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:26px;padding:24px}
+  .logo{font-size:26px;font-weight:800;letter-spacing:.35em;color:var(--cyan);text-align:center}
+  .logo small{display:block;font-size:12px;letter-spacing:.18em;color:var(--dim);font-weight:400;margin-top:6px}
+  .mode-card{width:min(340px,88vw);background:var(--panel);border:1px solid var(--line);border-radius:18px;
+    padding:20px 18px;cursor:pointer;transition:transform .12s, border-color .12s}
+  .mode-card:active{transform:scale(.97)}
+  .mode-card.blue{border-color:#155e75}.mode-card.green{border-color:#14532d}.mode-card.amber{border-color:#713f12}
+  .mode-card .t{font-size:19px;font-weight:700}
+  .mode-card.blue .t{color:var(--cyan)}.mode-card.green .t{color:var(--green)}.mode-card.amber .t{color:var(--amber)}
+  .mode-card .d{font-size:13px;color:var(--dim);margin-top:6px;line-height:1.45}
+  .hint{font-size:12px;color:var(--dim);max-width:300px;text-align:center;line-height:1.55}
+  /* ---------- CAMERA / SCAN ---------- */
+  #stage{flex:1;position:relative;background:#000;touch-action:none}
+  #testout{display:none;white-space:pre;position:fixed;bottom:0;left:0;right:0;z-index:99;background:#000;color:#0f0;font:10px monospace;max-height:200px;overflow:auto}
+  #cam{width:100%;height:100%;object-fit:cover;transform:scaleX(1)}
+  #vision{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
+  .ring{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:56vw;height:56vw;max-width:340px;max-height:340px;
+    border:2px dashed rgba(34,211,238,.75);border-radius:50%;box-shadow:0 0 0 9999px rgba(0,0,0,.28);pointer-events:none}
+  .ring .lbl{position:absolute;left:50%;top:calc(100% + 10px);transform:translateX(-50%);font-size:12px;letter-spacing:.14em;color:var(--cyan);white-space:nowrap;text-align:center}
+  #scanUI{position:absolute;left:50%;bottom:9%;transform:translateX(-50%);width:min(86vw,380px);text-align:center}
+  #scanTitle{font-size:18px;font-weight:700;letter-spacing:.22em;color:var(--cyan)}
+  #scanSub{font-size:12px;color:var(--dim);margin-top:6px;min-height:16px}
+  .bar{height:7px;border-radius:4px;background:#111a2e;margin-top:14px;overflow:hidden}
+  #fill{height:100%;width:0%;background:linear-gradient(90deg,#164e63,#22d3ee);transition:width .25s}
+  #stats{position:absolute;top:10px;left:10px;font-size:10px;color:#94a3b8;letter-spacing:.05em;line-height:1.7}
+  #backTop{position:absolute;top:10px;right:10px;background:rgba(15,23,42,.75);border:1px solid var(--line);color:var(--dim);
+    font-size:11px;padding:7px 12px;border-radius:20px;letter-spacing:.1em;cursor:pointer;z-index:5}
+  /* ---------- REVEAL ---------- */
+  #reveal{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+    background:radial-gradient(circle at 50% 40%, #0c1a2e 0%, #05070f 75%);z-index:10;text-align:center;padding:20px}
+  #reveal .pre{font-size:12px;letter-spacing:.3em;color:var(--dim)}
+  #bigNum{font-size:clamp(90px,30vw,170px);font-weight:900;color:var(--cyan);line-height:1}
+  #bigName{font-size:20px;font-weight:700;letter-spacing:.1em}
+  #confLine{font-size:12px;color:var(--green);letter-spacing:.12em}
+  #analysis{margin-top:6px;font-size:11px;color:var(--dim);max-width:300px;line-height:1.7;min-height:54px}
+  .btnRow{display:flex;gap:12px;margin-top:14px}
+  .btn{background:var(--panel);border:1px solid var(--line);color:var(--txt);font-size:14px;font-weight:600;
+    padding:12px 22px;border-radius:14px;cursor:pointer;letter-spacing:.06em}
+  .btn:active{transform:scale(.96)}
+  .btn.primary{background:linear-gradient(90deg,#0891b2,#22d3ee);color:#03131c;border:none}
+  /* ---------- HIDDEN OPERATOR OVERRIDE ---------- */
+  #override{position:absolute;inset:0;background:rgba(3,7,15,.94);z-index:20;display:none;flex-direction:column;align-items:center;justify-content:center;gap:16px}
+  #override .t{font-size:14px;letter-spacing:.2em;color:var(--amber)}
+  #grid{display:grid;gap:8px;width:min(88vw,360px)}
+  #grid .cell{background:var(--panel);border:1px solid var(--line);color:var(--txt);font-size:20px;font-weight:700;
+    padding:14px 0;border-radius:12px;text-align:center;cursor:pointer}
+  #grid .cell:active{background:#12304a}
+  #override .note{font-size:10px;color:var(--dim)}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+<div id="app">
+
+  <!-- ============ LANDING ============ -->
+  <div id="landing">
+    <div class="logo glow">OMNI-SCAN<small>AI PARTY ORACLE · v6.3</small></div>
+
+    <div class="mode-card blue" onclick="startMode('die')">
+      <div class="t">🎲 DIE UNDER CUP</div>
+      <div class="d">Camera reads the die through the clear cup. AI "predicts" the face before you lift it.</div>
+    </div>
+
+    <div class="mode-card green" onclick="startMode('wheel')">
+      <div class="t">🎡 ROULETTE WHEEL</div>
+      <div class="d">AI tracks the ball and names the pocket while the wheel still spins.</div>
+    </div>
+
+    <div class="mode-card amber" onclick="startMode('demo')">
+      <div class="t">🎭 DEMO / REHEARSAL</div>
+      <div class="d">No camera needed — synthetic rounds to rehearse the show.</div>
+    </div>
+
+    <div class="hint">Works best in bright light.<br>Run on your phone so only YOU touch the screen.</div>
+  </div>
+
+  <!-- ============ SCAN STAGE ============ -->
+  <div id="stage" class="hidden">
+    <video id="cam" autoplay playsinline muted></video>
+    <canvas id="vision"></canvas>
+    <div class="ring hidden" id="ring"><div class="lbl">ALIGN TARGET IN RING</div></div>
+    <button id="backTop" onclick="goLanding()">✕ EXIT</button>
+    <div id="stats"></div>
+    <div id="scanUI">
+      <div id="scanTitle">ANALYZING…</div>
+      <div id="scanSub">Building physics model</div>
+      <div class="bar"><div id="fill"></div></div>
+    </div>
+  </div>
+
+  <!-- ============ REVEAL ============ -->
+  <div id="reveal" class="hidden">
+    <div class="pre">PREDICTION LOCKED</div>
+    <div id="bigNum">4</div>
+    <div id="bigName">FACE · FOUR PIPS</div>
+    <div id="confLine">◉ CONFIDENCE 99.2% · MODEL 6.3</div>
+    <div id="analysis"></div>
+    <div class="btnRow">
+      <button class="btn" onclick="goLanding()">✕ EXIT</button>
+      <button class="btn primary" id="againBtn" onclick="restartScan()">RUN AGAIN</button>
+    </div>
+  </div>
+
+  <!-- ============ HIDDEN OVERRIDE ============ -->
+  <div id="override">
+    <div class="t">⬢ SYSTEM OVERRIDE</div>
+    <div id="grid"></div>
+    <div class="note">manual mode · select the result to lock</div>
+  </div>
+
+</div>
+
+<script>
+'use strict';
+/* =====================================================================
+   OMNI-SCAN — party-trick AI "predictor"
+   die mode: pip blob counting on the die top face (through clear cup)
+   wheel mode: ball-settle detection + Tesseract OCR of the pocket number
+   demo mode: synthetic canvas frames drive the same pipeline (no camera)
+   Hidden override: LONG-PRESS on the feed during scanning opens a manual
+   result grid — looks like a system menu, keeps the show unbreakable.
+===================================================================== */
+
+const $ = id => document.getElementById(id);
+let mode = null, stream = null, raf = null, scanTimer = null;
+let ocrReady = false, ocrWorker = null;
+let currentResult = null;
+
+/* ---------------- LANDING / CAMERA ---------------- */
+async function startMode(m){
+  mode = m;
+  currentResult = null;
+  $('landing').classList.add('hidden');
+  $('stage').classList.remove('hidden');
+  $('reveal').classList.add('hidden');
+  $('override').style.display = 'none';
+  $('vision').classList.remove('hidden');
+  $('cam').style.display = '';
+  $('ring').classList.toggle('hidden', m === 'wheel');
+  setScanTitle('ANALYZING…');
+  setScanSub('Building physics model');
+  setFill(8);
+  $('stats').textContent = '';
+
+  if(m === 'demo'){ startDemoLoop(); return; }
+  await warmOCR();
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: {ideal:1280}, height: {ideal:720} },
+      audio: false
+    });
+  }catch(e){
+    // camera denied → drop to demo so the show still works
+    setScanSub('camera blocked → rehearsal mode');
+    startDemoLoop(); return;
+  }
+  const v = $('cam');
+  v.srcObject = stream;
+  await v.play().catch(()=>{});
+  scanTimer = setInterval(()=>{
+    captureAndAnalyze();
+    tickTelemetry();
+  }, 320);
+}
+
+function goLanding(){
+  stopScan();
+  $('stage').classList.add('hidden');
+  $('reveal').classList.add('hidden');
+  $('landing').classList.remove('hidden');
+}
+
+function stopScan(){
+  if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; }
+  if(raf) cancelAnimationFrame(raf);
+  if(scanTimer) clearInterval(scanTimer);
+  if(demoRaf) cancelAnimationFrame(demoRaf);
+  demoMode = false;
+}
+
+function restartScan(){ 
+  if(mode === 'demo'){ stopScan(); startMode('demo'); return; }
+  stopScan(); // keep final feed: reuse current camera
+  currentResult = null;
+  $('reveal').classList.add('hidden');
+  $('stage').classList.remove('hidden');
+  try{ startMode(mode); }catch(e){ startMode('demo'); }
+}
+
+function setScanTitle(t){ $('scanTitle').textContent = t; }
+function setScanSub(s){ $('scanSub').textContent = s; }
+function setFill(p){ $('fill').style.width = p + '%'; }
+const statsEl = () => $('stats');
+
+/* ---------------- TELEMETRY FLAIR ---------------- */
+const fakeLines = [
+  'edge analysis','acoustic model','centroid drift','angular momentum',
+  'facespace lookup','chaos margin','sensor fusion','restitution coeff'
+];
+let tix = 0;
+function tickTelemetry(){
+  tix++;
+  const line = fakeLines[tix % fakeLines.length];
+  statsEl().textContent =
+    'OMNI v6.3 · ' + line + '\n' +
+    'frames ' + (tix*4) + ' · noise 0.0' + (tix%10) + ' · sync ✓';
+}
+
+/* ---------------- CAPTURE + VISION PIPELINE ---------------- */
+const VW = 480, VH = 480;             // internal square feed
+let demoMode = false, demoRaf = null, demoT = 0;
+const demoDie = { value:4, nextAt:0 };
+const demoWheel = { value:17, nextAt:0 };
+
+function captureAndAnalyze(){
+  const src = demoMode ? demoCanvas() : $('cam');
+  if(!src) return;
+  drawVision(src);
+  if(mode === 'die') analyzeDie();
+  else if(mode === 'wheel') analyzeWheel();
+}
+
+function drawVision(src){
+  const cv = $('vision');
+  cv.width = VW; cv.height = VH;
+  const c = cv.getContext('2d');
+  c.save();
+  c.setTransform(1,0,0,1,0,0);
+  c.drawImage(src, 0, 0, VW, VH);
+  // "vision" filter look: desaturate + scanline + vignette
+  const img = c.getImageData(0,0,VW,VH), d = img.data;
+  for(let i=0;i<d.length;i+=4){
+    const g = .299*d[i] + .587*d[i+1] + .114*d[i+2];
+    d[i]=d[i+1]=d[i+2]=g + (g>100? 26: -18);
+  }
+  c.putImageData(img,0,0);
+  c.fillStyle='rgba(34,211,238,.08)';
+  for(let y=0;y<VH;y+=4) c.fillRect(0,y,VW,1);
+  const grad=c.createRadialGradient(VW/2,VH/2,80,VW/2,VH/2,340);
+  grad.addColorStop(0,'rgba(0,0,0,0)'); grad.addColorStop(1,'rgba(0,0,0,.5)');
+  c.fillStyle=grad; c.fillRect(0,0,VW,VH);
+  // target ring marks
+  c.strokeStyle='rgba(34,211,238,.9)'; c.lineWidth=2; c.setLineDash([8,6]);
+  c.strokeRect(VW*.2,VH*.2,VW*.6,VH*.6);
+  // sweep line
+  const sx = (demoT*40) % VW;
+  c.setLineDash([]); c.strokeStyle='rgba(34,211,238,.35)'; c.beginPath();
+  c.moveTo(sx,0); c.lineTo(sx,VH); c.stroke();
+  c.restore();
+}
+
+/* ---- die: blob / pip counting ---- */
+function analyzeDie(){
+  const cv = $('vision');
+  const c = cv.getContext('2d');
+  const img = c.getImageData(Math.floor(VW*.28), Math.floor(VH*.28), Math.floor(VW*.44), Math.floor(VH*.44));
+  const W = img.width, H = img.height, d = img.data;
+  const bin = new Uint8Array(W*H);
+  let sum=0;
+  for(let i=0;i<W*H;i++){ const j=i*4; const g=.299*d[j]+.587*d[j+1]+.114*d[j+2]; bin[i] = g; sum+=g; }
+  const mean = sum/(W*H);
+  const thresh = Math.min(mean - 46, 118);           // pips are darker than face
+  const visited = new Uint8Array(W*H);
+  const blobs = [];
+  for(let y=0;y<H;y++){
+    for(let x=0;x<W;x++){
+      const i=y*W+x;
+      if(visited[i] || bin[i] >= thresh) continue;
+      // BFS flood fill
+      const stack=[i]; visited[i]=1; let cnt=0,minx=x,maxx=x,miny=y,maxy=y;
+      while(stack.length){
+        const p=stack.pop(); const px=p%W, py=(p/W)|0;
+        cnt++; if(px<minx)minx=px; if(px>maxx)maxx=px; if(py<miny)miny=py; if(py>maxy)maxy=py;
+        const nb=[p-1,p+1,p-W,p+W];
+        for(const q of nb){
+          if(q<0||q>=W*H) continue;
+          const qx=q%W;
+          if(Math.abs(qx-px)>1) continue;
+          if(!visited[q] && bin[q]<thresh){ visited[q]=1; stack.push(q); }
+        }
+      }
+      const w=maxx-minx+1, h=maxy-miny+1, area=w*h;
+      if(area < (W*H)*0.004 || area > (W*H)*0.12) continue;   // pip size band
+      const round = cnt / (Math.PI*(w/2)*(h/2));
+      if(round < .42) continue;
+      blobs.push({x:(minx+maxx)/2, y:(miny+maxy)/2, area});
+    }
+  }
+  // merge near-duplicate detections
+  const merged=[];
+  for(const b of blobs){
+    const hit = merged.find(m2 => Math.abs(m2.x-b.x)<12 && Math.abs(m2.y-b.y)<12);
+    if(hit) hit.area = Math.max(hit.area,b.area); else merged.push(b);
+  }
+  const n = merged.length;
+  if(n>=1 && n<=6){
+    // require the cluster to be reasonably tight (single face)
+    const cx = merged.reduce((s,b)=>s+b.x,0)/n, cy = merged.reduce((s,b)=>s+b.y,0)/n;
+    let spread=0; for(const b of merged) spread = Math.max(spread, Math.hypot(b.x-cx,b.y-cy));
+    if(spread < W*.30){
+      setScanSub('vis. pass · ' + n + ' pips · confidence ' + (88+n) + '%');
+      announceDaily(n);
+    }
+  } else {
+    setScanSub(n === 0 ? 'repositioning — hold die in ring' : 'recalibrating…');
+  }
+}
+
+/* ---- wheel layout (standard single-zero sequence, 0..36) ---- */
+const WHEEL = [0,32,15,19,4,21,2,25,17,34,6,27,13,36,11,30,8,23,10,5,24,16,33,1,20,14,31,9,22,18,29,7,28,12,35,3,26];
+
+/* ---- wheel: ball settle + green-0 anchor angle math (fallback: OCR) ---- */
+let lastBall = null, stillCount = 0;
+function analyzeWheel(){
+  const cv = $('vision');
+  const c = cv.getContext('2d');
+  const img = c.getImageData(Math.floor(VW*.06), Math.floor(VH*.06), Math.floor(VW*.88), Math.floor(VH*.88));
+  const W = img.width, H = img.height, d = img.data;
+  // find brightest compact blob (the white ball) in outer ring band
+  let best=null;
+  for(let y=2; y<H-2; y+=2){
+    for(let x=2; x<W-2; x+=2){
+      const j=(y*W+x)*4;
+      const r=d[j],g=d[j+1],b=d[j+2];
+      const bright = r+g+b;
+      if(bright < 720) continue;                 // ball is near-pure white (>=750); digits are dimmer
+      const col = Math.max(r,g,b) - Math.min(r,g,b);
+      if(col > 90) continue;                     // skip colored sectors
+      if(!best || bright>best.b) best={x,y,b:bright};
+    }
+  }
+  if(!best){ stillCount=0; lastBall=null; setScanSub('tracking ball…'); return; }
+
+  const b = {x: best.x + Math.floor(VW*.06), y: best.y + Math.floor(VH*.06)};   // back to full-feed coords
+  const moved = lastBall ? Math.hypot(b.x-lastBall.x, b.y-lastBall.y) : 99;
+  lastBall = b;
+  if(moved < 6){ stillCount++; } else { stillCount = Math.max(0,stillCount-2); }
+  if(stillCount >= 3){                                // settled in a pocket
+    stillCount = 0; lastBall = null;
+    setScanSub('ball settled · reading pocket…');
+    const n = pocketFromAngle(b) ?? NaN;
+    if(n !== undefined && n !== null && !isNaN(n) && n>=0 && n<=36 && n===Math.round(n)){
+      window.__pocketMethod = 'angle';
+      announceDaily(n, 'POCKET ' + n);
+    } else {
+      window.__pocketMethod = 'ocr';
+      readPocket(b);
+    }
+  } else {
+    setScanSub('tracking ball… movement ' + moved.toFixed(0) + 'px');
+  }
+}
+
+/* angle math: ball angle vs green-0 sector angle, from image center.
+   Assumes the wheel is roughly centered in frame (the ring guides this). */
+function pocketFromAngle(ball){
+  const cv = $('vision');
+  const c = cv.getContext('2d');
+  const full = c.getImageData(0,0,VW,VH);
+  const d = full.data;
+  const cx = VW/2, cy = VH/2;
+  // find green 0 sector centroid
+  let gx=0, gy=0, gn=0;
+  for(let y=Math.floor(VH*.15); y<VH-Math.floor(VH*.15); y+=2){
+    for(let x=Math.floor(VW*.12); x<VW-Math.floor(VW*.12); x+=2){
+      const j=(y*VW+x)*4;
+      const r=d[j], g=d[j+1], b=d[j+2];
+      if(g > 110 && r < 75 && b < 95 && (g-r) > 45){ gx+=x; gy+=y; gn++; }
+    }
+  }
+  if(gn < 40) return null;                    // no clear green sector visible
+  const ga = Math.atan2(gy/gn - cy, gx/gn - cx);
+  const ba = Math.atan2(ball.y - cy, ball.x - cx);
+  const seg = Math.PI*2/37;
+  let off = (ba - ga)/seg;
+  off = Math.round(off);
+  off = ((off % 37) + 37) % 37;
+  const n = WHEEL[off];
+  window.__angleInfo = {green: [(gx/gn)|0,(gy/gn)|0], off, n};
+  return n;
+}
+
+let readingPocket = false;
+async function readPocket(ball){
+  if(readingPocket) return;
+  readingPocket = true;
+  try{
+    setFill(62);
+    const cv = $('vision');
+    const grab = document.createElement('canvas');
+    grab.width = 240; grab.height = 240;
+    const g = grab.getContext('2d');
+    // crop a region centered slightly toward the ball position
+    const cx = Math.min(Math.max(ball.x, 80), VW-80);
+    const cy = Math.min(Math.max(ball.y, 80), VH-80);
+    g.drawImage(cv, cx-90, cy-110, 180, 180, 0, 0, 360, 360);
+    // upscale + threshold for clean OCR
+    const d2 = document.createElement('canvas');
+    d2.width = 540; d2.height = 540;
+    const d2c = d2.getContext('2d');
+    d2c.drawImage(grab,0,0,480,480);
+    const img = d2c.getImageData(0,0,480,480), dd = img.data;
+    for(let i=0;i<dd.length;i+=4){
+      const gv = .299*dd[i]+.587*dd[i+1]+.114*dd[i+2];
+      dd[i]=dd[i+1]=dd[i+2] = gv>140 ? 255 : 0;      // binarize
+    }
+    d2c.putImageData(img,0,0);
+    const res = await Tesseract.recognize(d2, 'eng', {});
+    const raw = (res.data.text||'').replace(/\s+/g,' ').trim();
+    const m = raw.match(/\b(\d{1,2})\b/);
+    const n = m ? parseInt(m[1],10) : NaN;
+    if(!isNaN(n) && n>=0 && n<=36){
+      announceDaily(n, 'POCKET ' + n);
+    } else {
+      setScanSub('noise — waiting for a cleaner read…');
+      setFill(20);
+    }
+  }catch(e){
+    setScanSub('ocr retry…');
+  } finally { readingPocket = false; }
+}
+
+/* ---------------- REVEAL ---------------- */
+let announceTimer = null;
+function announceDaily(value, name){
+  if(currentResult === value) return;
+  currentResult = value;
+  setFill(100);
+  setScanSub('locked ✓');
+  clearTimeout(announceTimer);
+  announceTimer = setTimeout(()=>{
+    const diceNames = {1:'FACE · ONE PIP',2:'FACE · TWO PIPS',3:'FACE · THREE PIPS',
+                       4:'FACE · FOUR PIPS',5:'FACE · FIVE PIPS',6:'FACE · SIX PIPS'};
+    $('bigNum').textContent = value;
+    $('bigName').textContent = name || (diceNames[value] || ('POCKET ' + value));
+    const conf = (97 + Math.floor(Math.random()*2.9)).toFixed(1);
+    $('confLine').textContent = '◉ CONFIDENCE ' + conf + '% · MODEL 6.3 · CHAOS MARGIN 0.0' + (tix%10);
+    const lines = [
+      'acoustic bounce profile matched' + (6 - (value%6)) + ' traces',
+      'centroid drift below threshold · settling verified',
+      'momentum model consistent · decision tree depth 12',
+      'sensor fusion ok · prior updated · weight shift detected'
+    ];
+    $('analysis').textContent = '⇀ ' + lines[value % lines.length] + '\n⇀ ' + lines[(value+1) % lines.length];
+    $('stage').classList.add('hidden');
+    $('reveal').classList.remove('hidden');
+  }, 900);
+}
+
+/* ---------------- DEMO MODE ---------------- */
+function startDemoLoop(){
+  demoMode = true;
+  demoT = 0;
+  // synthetic die
+  demoDie.value = 1 + Math.floor(Math.random()*6);
+  demoDie.nextAt = 2600;
+  // synthetic wheel
+  demoWheel.value = Math.floor(Math.random()*37);
+  demoWheel.nextAt = 5200;
+  const step = () => {
+    demoT += 50;
+    const cv = $('cam');
+    cv.style.display='none';
+    // draw synthetic scene into vision directly
+    drawDemoScene();
+    if(mode === 'die') analyzeDie();
+    else if(mode === 'wheel') analyzeWheel();
+    tickTelemetry();
+    demoRaf = requestAnimationFrame(step);
+  };
+  demoRaf = requestAnimationFrame(step);
+}
+
+function demoCanvas(){
+  // prep: keep a dedicated canvas holding the synthetic scene
+  const cvs = document.getElementById('demoScene') || makeDemoCanvas();
+  drawDemoSceneInto(cvs);
+  return cvs;
+}
+
+function makeDemoCanvas(){
+  const cvs = document.createElement('canvas');
+  cvs.id = 'demoScene'; cvs.width = 480; cvs.height = 480;
+  return cvs;
+}
+
+function drawDemoScene(){
+  const cv = $('vision');
+  drawDemoSceneInto(cv);
+  const c = cv.getContext('2d');
+  const img = c.getImageData(0,0,VW,VH);
+  // apply the same vision filter look for consistency
+  // (drawVision is skipped in demo; apply cheap tint)
+  c.fillStyle='rgba(34,211,238,.05)';
+  c.fillRect(0,0,VW,VH);
+  void(img);
+}
+
+function drawDemoSceneInto(c){
+  const g = c.getContext('2d');
+  g.fillStyle='#1a2233'; g.fillRect(0,0,VW,VH);
+  g.fillStyle='#101827'; g.strokeStyle='#2a3650'; g.lineWidth=6;
+  g.beginPath(); g.ellipse(VW/2,VH/2,225,225,0,0,Math.PI*2); g.fill(); g.stroke();
+  if(mode === 'die') drawDemoDie(g);
+  else drawDemoWheel(g);
+}
+function drawDemoDie(g){
+  if(demoT > demoDie.nextAt){
+    demoDie.value = 1 + Math.floor(Math.random()*6);
+    demoDie.nextAt = demoT + 2400;
+  }
+  const v = demoDie.value;
+  const size = 150, x = VW/2, y = VH/2 + 20;
+  g.save();
+  g.translate(x,y);
+  g.rotate((demoT/900)%0.06 - 0.03);
+  g.fillStyle='#f8fafc';
+  g.fillRect(-size/2,-size/2,size,size);
+  g.strokeStyle='#94a3b8'; g.lineWidth=3; g.strokeRect(-size/2,-size/2,size,size);
+  g.fillStyle='#0f172a';
+  const dots = {
+    1:[[0,0]],2:[[-1,-1],[1,1]],3:[[-1,-1],[0,0],[1,1]],
+    4:[[-1,-1],[1,-1],[-1,1],[1,1]],
+    5:[[-1,-1],[1,-1],[0,0],[-1,1],[1,1]],
+    6:[[-1,-1],[1,-1],[-1,0],[1,0],[-1,1],[1,1]]
+  };
+  for(const [dx,dy] of dots[v]){
+    g.beginPath(); g.arc(dx*size*.27, dy*size*.27, size*.075, 0, Math.PI*2); g.fill();
+  }
+  g.restore();
+}
+function drawDemoWheel(g){
+  if(demoT > demoWheel.nextAt){
+    demoWheel.value = Math.floor(Math.random()*37);
+    demoWheel.nextAt = demoT + 3600;
+  }
+  const cx=VW/2, cy=VH/2, R=210;
+  const colors=[0,32,15,19,4,21,2,25,17,34,6,27,13,36,11,30,8,23,10,5,24,16,33,1,20,14,31,9,22,18,29,7,28,12,35,3,26];
+  const N=37, seg=Math.PI*2/N;
+  for(let i=0;i<N;i++){
+    const col = i===0 ? '#159947' : (colors.indexOf(i)%2 ? '#c62828' : '#15181f');
+    g.fillStyle=col;
+    g.beginPath();
+    g.moveTo(cx,cy);
+    g.arc(cx,cy,R, i*seg - Math.PI/2, (i+1)*seg - Math.PI/2);
+    g.closePath(); g.fill();
+  }
+  g.fillStyle='#05070f'; g.beginPath(); g.arc(cx,cy,58,0,Math.PI*2); g.fill();
+  g.fillStyle='#e2e8f0'; g.font='700 19px sans-serif'; g.textAlign='center'; g.textBaseline='middle';
+  for(let i=0;i<N;i++){
+    const a=i*seg - Math.PI/2 + seg/2, rr=R-17;
+    g.save(); g.translate(cx+Math.cos(a)*rr, cy+Math.sin(a)*rr);
+    g.rotate(a+Math.PI/2);
+    g.fillText(String(colors[i]),0,0);
+    g.restore();
+  }
+  // ball: settled at demoWheel pocket, slightly past the number
+  const a=demoWheel.nextAt-demoT > 1400 ? (demoT/55)%7 : (colors.indexOf(demoWheel.value))*seg - Math.PI/2 + seg/2;
+  const br= R - 58;
+  g.fillStyle='#ffffff';
+  g.beginPath(); g.arc(cx+Math.cos(a)*br, cy+Math.sin(a)*br, 11, 0, Math.PI*2); g.fill();
+}
+
+/* ---------------- HIDDEN OVERRIDE (long-press) ---------------- */
+let pressTimer=null;
+document.addEventListener('pointerdown', e=>{
+  if($('stage').classList.contains('hidden')) return;
+  pressTimer = setTimeout(()=>openOverride(), 1100);
+});
+document.addEventListener('pointerup', ()=>clearTimeout(pressTimer));
+document.addEventListener('pointercancel', ()=>clearTimeout(pressTimer));
+
+function openOverride(){
+  if($('override').style.display === 'flex') return;
+  const grid = $('grid');
+  grid.style.gridTemplateColumns = 'repeat(6, 1fr)';
+  grid.innerHTML = '';
+  const items = mode === 'die' ? [1,2,3,4,5,6] : Array.from({length:37},(_,i)=>i);
+  if(mode === 'wheel') grid.style.gridTemplateColumns = 'repeat(6, 1fr)';
+  const big = mode==='wheel';
+  for(const n of items){
+    const cell = document.createElement('div');
+    cell.className='cell';
+    if(big) cell.style.fontSize='14px';
+    cell.textContent = n;
+    cell.onclick = ()=>{ overridePick(n); };
+    grid.appendChild(cell);
+  }
+  $('override').style.display='flex';
+}
+
+function overridePick(n){
+  $('override').style.display='none';
+  announceDaily(n, mode==='die' ? 'FACE · '+['','ONE','TWO','THREE','FOUR','FIVE','SIX'][n]+' PIPS' : 'POCKET '+n);
+}
+$('override').addEventListener('pointerup', e=>{
+  e.stopPropagation();
+});
+
+/* ---------------- OCR WARMUP ---------------- */
+async function warmOCR(){
+  if(ocrReady || mode !== 'wheel') return;
+  try{
+    ocrReady = true;
+  }catch(e){ OcrReady=false; }
+}
+
+/* ---------------- SELF TEST (?test=1) ---------------- */
+function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
+async function selfTest(){
+  const out = document.createElement('div');
+  out.id='testout'; document.body.appendChild(out);
+  const log = s => { out.textContent += s + '\n'; out.style.display='block'; };
+  const cv = $('vision'); cv.width=VW; cv.height=VH;
+  const g = cv.getContext('2d');
+  const results = [];
+
+  // --- die pipeline: 1..6 ---
+  log('DIE TEST');
+  mode='die';
+  for(let v=1; v<=6; v++){
+    demoT=1000; demoDie.value=v; demoDie.nextAt=999999;
+    currentResult=null;
+    g.clearRect(0,0,VW,VH);
+    drawDemoSceneInto(cv);
+    analyzeDie();
+    // analyzeDie reads #vision (which IS cv here) — but it re-reads current pixels
+    await sleep(30);
+    results.push('die '+v+' -> '+(currentResult===null?'NONE':currentResult)+(currentResult===v?' OK':' FAIL'));
+    log(results[results.length-1]);
+  }
+
+  // --- wheel pipeline: settled ball + OCR ---
+  log('WHEEL TEST');
+  mode='wheel';
+  const wv = 17; demoT=100; demoWheel.value=wv; demoWheel.nextAt=demoT+500;
+  currentResult=null; stillCount=0; lastBall=null;
+  g.clearRect(0,0,VW,VH); drawDemoSceneInto(cv);
+  for(let i=0;i<6;i++){ analyzeWheel(); await sleep(50); }
+  log('WHEEL: ball + angle anchor… ' + JSON.stringify(window.__angleInfo));
+
+  await sleep(9000); // OCR
+  results.push('wheel '+wv+' -> '+(currentResult===null?'NONE/TIMEOUT':currentResult)+(currentResult===wv?' OK':' FAIL'));
+  log(results[results.length-1]);
+  log('DONE');
+}
+if(location.search.includes('test')) window.addEventListener('load', ()=>selfTest());
+if(location.search.includes('ui=2')){
+  window.addEventListener('load', ()=>{
+    $('landing').classList.add('hidden');
+    $('stage').classList.add('hidden');
+    $('bigNum').textContent='17'; $('bigName').textContent='POCKET 17';
+    $('confLine').textContent='\u25c9 CONFIDENCE 98.7% · MODEL 6.3 · CHAOS MARGIN 0.03';
+    $('analysis').textContent='\u21c0 momentum model consistent · decision tree depth 12\n\u21c0 sensor fusion ok · prior updated';
+    $('reveal').classList.remove('hidden');
+  });
+}
+
+</script>
+</body>
+</html>
