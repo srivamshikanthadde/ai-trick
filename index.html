@@ -640,7 +640,7 @@ async function selfTest(){
 
   // --- die pipeline: 1..6 ---
   log('DIE TEST');
-  mode='die';
+  mode='die'; demoRound=0;
   for(let v=1; v<=6; v++){
     demoT=1000; demoDie.value=v; demoDie.nextAt=999999;
     currentResult=null;
@@ -655,7 +655,7 @@ async function selfTest(){
 
   // --- wheel pipeline: settled ball + OCR ---
   log('WHEEL TEST');
-  mode='wheel';
+  mode='wheel'; demoRound=1;
   const wv = 17; demoT=100; demoWheel.value=wv; demoWheel.nextAt=demoT+500;
   currentResult=null; stillCount=0; lastBall=null;
   g.clearRect(0,0,VW,VH); drawDemoSceneInto(cv);
