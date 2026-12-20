@@ -177,7 +177,7 @@ async function startMode(m){
   scanTimer = setInterval(()=>{
     captureAndAnalyze();
     tickTelemetry();
-  }, 320);
+  }, 140);
 }
 
 function goLanding(){
@@ -191,12 +191,13 @@ function stopScan(){
   if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; }
   if(raf) cancelAnimationFrame(raf);
   if(scanTimer) clearInterval(scanTimer);
+  if(window.__demoInt){ clearInterval(window.__demoInt); window.__demoInt = null; }
   if(demoRaf) cancelAnimationFrame(demoRaf);
   demoMode = false;
 }
 
 function restartScan(){ 
-  if(mode === 'demo'){ stopScan(); startMode('demo'); return; }
+  if(mode === 'demo'){ demoRound = (demoRound + 1) % 2; stopScan(); startMode('demo'); return; }
   stopScan(); // keep final feed: reuse current camera
   currentResult = null;
   $('reveal').classList.add('hidden');
@@ -225,7 +226,7 @@ function tickTelemetry(){
 
 /* ---------------- CAPTURE + VISION PIPELINE ---------------- */
 const VW = 480, VH = 480;             // internal square feed
-let demoMode = false, demoRaf = null, demoT = 0;
+let demoMode = false, demoRaf = null, demoT = 0, demoRound = 0;
 const demoDie = { value:4, nextAt:0 };
 const demoWheel = { value:17, nextAt:0 };
 
@@ -310,6 +311,7 @@ function analyzeDie(){
     if(hit) hit.area = Math.max(hit.area,b.area); else merged.push(b);
   }
   const n = merged.length;
+  if(location.search.includes('auto=1')){ window.__probe = {n, thresh, mean}; }
   if(n>=1 && n<=6){
     // require the cluster to be reasonably tight (single face)
     const cx = merged.reduce((s,b)=>s+b.x,0)/n, cy = merged.reduce((s,b)=>s+b.y,0)/n;
@@ -461,36 +463,39 @@ function announceDaily(value, name){
     $('analysis').textContent = '⇀ ' + lines[value % lines.length] + '\n⇀ ' + lines[(value+1) % lines.length];
     $('stage').classList.add('hidden');
     $('reveal').classList.remove('hidden');
-  }, 900);
+  }, 280);
 }
 
 /* ---------------- DEMO MODE ---------------- */
 function startDemoLoop(){
   demoMode = true;
   demoT = 0;
+  if(demoRound !== 0 && demoRound !== 1) demoRound = 0;
   // synthetic die
   demoDie.value = 1 + Math.floor(Math.random()*6);
-  demoDie.nextAt = 2600;
+  demoDie.nextAt = 1600;
   // synthetic wheel
   demoWheel.value = Math.floor(Math.random()*37);
-  demoWheel.nextAt = 5200;
+  demoWheel.nextAt = 4800;
   const step = () => {
     demoT += 50;
     const cv = $('cam');
     cv.style.display='none';
+    if(location.search.includes('auto=1')){ window.__frameCount = (window.__frameCount||0)+1; }
     // draw synthetic scene into vision directly
     drawDemoScene();
-    if(mode === 'die') analyzeDie();
-    else if(mode === 'wheel') analyzeWheel();
+    if(demoRound === 0) analyzeDie();
+    else analyzeWheel();
     tickTelemetry();
-    demoRaf = requestAnimationFrame(step);
   };
-  demoRaf = requestAnimationFrame(step);
+  if(location.search.includes('auto=1')){ window.__loopEntered = true; }
+  if(window.__demoInt) clearInterval(window.__demoInt);
+  window.__demoInt = setInterval(step, 58);
 }
 
 function demoCanvas(){
-  // prep: keep a dedicated canvas holding the synthetic scene
   const cvs = document.getElementById('demoScene') || makeDemoCanvas();
+  cvs.width = VW; cvs.height = VH;
   drawDemoSceneInto(cvs);
   return cvs;
 }
@@ -503,6 +508,7 @@ function makeDemoCanvas(){
 
 function drawDemoScene(){
   const cv = $('vision');
+  cv.width = VW; cv.height = VH;      // ensure 480x480 backing store
   drawDemoSceneInto(cv);
   const c = cv.getContext('2d');
   const img = c.getImageData(0,0,VW,VH);
@@ -518,8 +524,8 @@ function drawDemoSceneInto(c){
   g.fillStyle='#1a2233'; g.fillRect(0,0,VW,VH);
   g.fillStyle='#101827'; g.strokeStyle='#2a3650'; g.lineWidth=6;
   g.beginPath(); g.ellipse(VW/2,VH/2,225,225,0,0,Math.PI*2); g.fill(); g.stroke();
-  if(mode === 'die') drawDemoDie(g);
-  else drawDemoWheel(g);
+  if(demoRound === 1) drawDemoWheel(g);
+  else drawDemoDie(g);
 }
 function drawDemoDie(g){
   if(demoT > demoDie.nextAt){
@@ -662,17 +668,18 @@ async function selfTest(){
   log('DONE');
 }
 if(location.search.includes('test')) window.addEventListener('load', ()=>selfTest());
-if(location.search.includes('ui=2')){
+if(location.search.includes('auto=1')){
   window.addEventListener('load', ()=>{
-    $('landing').classList.add('hidden');
-    $('stage').classList.add('hidden');
-    $('bigNum').textContent='17'; $('bigName').textContent='POCKET 17';
-    $('confLine').textContent='\u25c9 CONFIDENCE 98.7% · MODEL 6.3 · CHAOS MARGIN 0.03';
-    $('analysis').textContent='\u21c0 momentum model consistent · decision tree depth 12\n\u21c0 sensor fusion ok · prior updated';
-    $('reveal').classList.remove('hidden');
+    const out = document.createElement('div'); out.id='testout'; document.body.appendChild(out);
+    const log = s2 => { out.textContent += s2 + '\n'; out.style.display='block'; };
+    window.addEventListener('error', e => log('ERR ' + e.message + ' @' + e.lineno));
+    setTimeout(()=>{ log('pre-start: loopEntered=' + !!window.__loopEntered); startMode('demo'); log('demo started, loopEntered=' + !!window.__loopEntered); }, 50);
+    setTimeout(()=>{ log('R1 ' + (currentResult!==null ? currentResult : 'none') + ' reveal=' + !$('reveal').classList.contains('hidden')); }, 7000);
+    setTimeout(()=>{ $('againBtn').click(); log('RUN AGAIN clicked'); }, 7300);
+    setTimeout(()=>{ log('R2 ' + (currentResult!==null ? currentResult : 'none') + ' reveal=' + !$('reveal').classList.contains('hidden') + ' angle=' + JSON.stringify(window.__angleInfo||null)); }, 12000);
+    setInterval(()=>{ log('TICK probe ' + JSON.stringify(window.__probe||null)); }, 1000);
   });
 }
-
 </script>
 </body>
 </html>
