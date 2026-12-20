@@ -316,7 +316,6 @@ function analyzeDie(){
     if(hit) hit.area = Math.max(hit.area,b.area); else merged.push(b);
   }
   const n = merged.length;
-  if(location.search.includes('auto=1')){ window.__probe = {n, thresh, mean}; }
   if(n>=1 && n<=6){
     // require the cluster to be reasonably tight (single face)
     const cx = merged.reduce((s,b)=>s+b.x,0)/n, cy = merged.reduce((s,b)=>s+b.y,0)/n;
@@ -793,6 +792,13 @@ async function selfTest(){
   results.push('wheel '+wv+' -> '+(currentResult===null?'NONE/TIMEOUT':currentResult)+(currentResult===wv?' OK':' FAIL'));
   log(results[results.length-1]);
   log('DONE');
+}
+if(location.search.includes('shot=1')){
+  window.addEventListener('load', ()=>{
+    document.title = 'SHOTFIRE';
+    setTimeout(()=>{ demoRound = 1; startMode('demo'); }, 30);
+    setTimeout(()=>{ document.title = 'SHOT-STAGE-ACTIVE'; }, 200);
+  });
 }
 if(location.search.includes('test')) window.addEventListener('load', ()=>selfTest());
 if(location.search.includes('auto=1')){
