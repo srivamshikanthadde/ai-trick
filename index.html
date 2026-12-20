@@ -227,6 +227,7 @@ function tickTelemetry(){
 
 /* ---------------- CAPTURE + VISION PIPELINE ---------------- */
 const VW = 480, VH = 480;             // internal square feed
+const rawCv = document.createElement('canvas'); rawCv.width = VW; rawCv.height = VH;   // analysis reads this (HUD-free)
 let demoMode = false, demoRaf = null, demoT = 0, demoRound = 0, demoBallAngle = 0, demoSpinSpeed = 0.55;
 const demoDie = { value:4, nextAt:0 };
 const demoWheel = { value:17, nextAt:0 };
@@ -240,12 +241,15 @@ function captureAndAnalyze(){
 }
 
 function drawVision(src){
+  const c0 = rawCv.getContext('2d');
+  c0.clearRect(0,0,VW,VH);
+  c0.drawImage(src, 0, 0, VW, VH);              // raw frame for analysis
   const cv = $('vision');
   cv.width = VW; cv.height = VH;
   const c = cv.getContext('2d');
   c.save();
   c.setTransform(1,0,0,1,0,0);
-  c.drawImage(src, 0, 0, VW, VH);
+  c.drawImage(rawCv, 0, 0, VW, VH);
   // "vision" filter look: desaturate + scanline + vignette
   const img = c.getImageData(0,0,VW,VH), d = img.data;
   for(let i=0;i<d.length;i+=4){
@@ -270,7 +274,7 @@ function drawVision(src){
 
 /* ---- die: blob / pip counting ---- */
 function analyzeDie(){
-  const cv = $('vision');
+  const cv = rawCv;
   const c = cv.getContext('2d');
   const img = c.getImageData(Math.floor(VW*.28), Math.floor(VH*.28), Math.floor(VW*.44), Math.floor(VH*.44));
   const W = img.width, H = img.height, d = img.data;
@@ -331,44 +335,58 @@ const WHEEL = [0,32,15,19,4,21,2,25,17,34,6,27,13,36,11,30,8,23,10,5,24,16,33,1,
 
 /* ---- wheel: track ball motion (speed + brake), lock when it settles ---- */
 let ballPrev = null, ballVel = 0, settleStreak = 0, ballPrevT = 0;
+let trackLoss = 0;
 
 function analyzeWheel(){
-  const cv = $('vision');
+  const cv = rawCv;
   const c = cv.getContext('2d');
   const img = c.getImageData(Math.floor(VW*.06), Math.floor(VH*.06), Math.floor(VW*.88), Math.floor(VH*.88));
   const W = img.width, H = img.height, d = img.data;
+  // ball orbits the wheel between hub and number ring: radius band in full-feed coords
+  const cxf = VW/2, cyf = VH/2;
+  let rLo = 128, rHi = 183;
+  if(trackLoss > 25){ rLo = 108; rHi = 197; }          // widen search if lost for a while
+  const ox = Math.floor(VW*.06), oy = Math.floor(VH*.06);
   let best=null;
   for(let y=2; y<H-2; y+=2){
     for(let x=2; x<W-2; x+=2){
+      const fx = ox + x, fy = oy + y;
+      const r = Math.hypot(fx-cxf, fy-cyf);
+      if(r < rLo || r > rHi) continue;
       const j=(y*W+x)*4;
-      const r=d[j],g=d[j+1],b=d[j+2];
-      const bright = r+g+b;
-      if(bright < 620) continue;                 // ball is near-pure white; allow dimmer feeds
-      const col = Math.max(r,g,b) - Math.min(r,g,b);
+      const r2=d[j],g=d[j+1],b=d[j+2];
+      const bright = r2+g+b;
+      if(bright < 620) continue;                 // near-white ball
+      const col = Math.max(r2,g,b) - Math.min(r2,g,b);
       if(col > 90) continue;                     // skip colored sectors
       if(!best || bright>best.b) best={x,y,b:bright};
     }
   }
   const tnow = performance.now();
-  if(!best){ settleStreak = Math.max(0, settleStreak-2); ballPrev=null; ballVel=0; setScanSub('tracking ball…'); return; }
-  const b = {x: best.x + Math.floor(VW*.06), y: best.y + Math.floor(VH*.06), t: tnow};
+  if(!best){
+    trackLoss++;
+    settleStreak = Math.max(0, settleStreak-2); ballPrev=null; ballVel=0;
+    setScanSub(trackLoss > 25 ? 'searching ball (wide range)…' : 'acquiring ball…');
+    drawTrackHUD(null, 0, 0, 0, false);
+    return;
+  }
+  trackLoss = 0;
+  const b = {x: best.x + ox, y: best.y + oy, t: tnow};
+  (window.__trail = window.__trail || []).push({x:b.x, y:b.y});
+  if(window.__trail.length > 16) window.__trail.shift();
 
+  let v = 0, rps = 0, brake = 0;
   if(ballPrev){
     const dtms = Math.max(8, tnow - ballPrevT);
     const moved = Math.hypot(b.x-ballPrev.x, b.y-ballPrev.y);
-    const v = moved / dtms * 1000;                              // px/sec
-    const a1 = Math.atan2(b.y-VH/2, b.x-VW/2);
-    const a0 = Math.atan2(ballPrev.y-VH/2, ballPrev.x-VW/2);
+    v = moved / dtms * 1000;                              // px/sec
+    const a1 = Math.atan2(b.y-cyf, b.x-cxf);
+    const a0 = Math.atan2(ballPrev.y-cyf, ballPrev.x-cxf);
     let dang = (a1 - a0); while(dang >  Math.PI) dang -= Math.PI*2; while(dang < -Math.PI) dang += Math.PI*2;
-    const rps = Math.abs(dang) / (Math.PI*2) * (1000/dtms);      // rotations/sec
-    const brake = ballVel ? v - ballVel : 0;                    // px/s deceleration
+    rps = Math.abs(dang) / (Math.PI*2) * (1000/dtms);      // rotations/sec
+    brake = ballVel ? v - ballVel : 0;
     ballVel = v;
     window.__track = {rps, v: v|0, brake: brake|0};
-
-    statsEl().textContent =
-      'BALL ' + rps.toFixed(2) + ' RPS · ' + v.toFixed(0) + ' px/s\n' +
-      'BRAKE ' + (brake < -1 ? brake.toFixed(0)+' · DECEL' : (brake>1?'+'+brake.toFixed(0)+' · PUSH':'≈0')) +
-      ' · SETTLE ' + (settleStreak >= 2 ? 'LOCK ✓' : '·');
 
     if(v < 40 && moved < 9){ settleStreak++; } else { settleStreak = Math.max(0, settleStreak-2); }
   }
@@ -377,24 +395,98 @@ function analyzeWheel(){
   if(settleStreak >= 2){                               // ball stopped in a pocket
     settleStreak = 0; ballPrev = null;
     setScanSub('ball settled · reading pocket…');
-    const n = pocketFromAngle(b) ?? NaN;
+    const n = pocketFromAngle(b) ?? NaN;              // read pixels BEFORE drawing HUD
     if(n !== undefined && n !== null && !isNaN(n) && n>=0 && n<=36 && n===Math.round(n)){
       window.__pocketMethod = 'angle';
+      drawTrackHUD(b, 0, 0, 0, true);
       announceDaily(n, 'POCKET ' + n);
     } else {
       window.__pocketMethod = 'ocr';
+      drawTrackHUD(b, 0, 0, 0, true);
       readPocket(b);
     }
   } else {
-    const tr = window.__track;
-    setScanSub(tr ? 'tracking ball… ' + tr.rps.toFixed(2) + ' rps' + (tr.brake < -1 ? ' · decelerating' : '') : 'tracking ball…');
+    drawTrackHUD(b, rps, v, brake, false);
+    setScanSub('tracking: ' + rps.toFixed(2) + ' rps' + (brake < -1 ? ' · decelerating' : (rps > 0 ? ' · steady' : ' · coasting')));
   }
+}
+
+/* radar-style tracker overlay drawn on the vision feed */
+function drawTrackHUD(ball, rps, v, brake, locked){
+  const cv = $('vision');
+  const c = cv.getContext('2d');
+  c.save();
+  // speed panel (top-left)
+  c.fillStyle='rgba(5,10,20,.75)';
+  c.fillRect(8,8,168,46);
+  c.lineWidth=1; c.strokeStyle='rgba(34,211,238,.35)';
+  c.strokeRect(8.5,8.5,167,45);
+  c.font='700 13px Menlo,Monaco,monospace';
+  c.textAlign='left';
+  c.fillStyle='#22d3ee';
+  if(!ball){
+    c.fillText('BALL · ACQUIRING…', 16, 26);
+    c.fillStyle='#64748b';
+    c.fillText('SPEED · — px/s', 16, 44);
+  } else if(locked){
+    c.fillText('BALL · LOCKED ▣', 16, 26);
+    c.fillStyle='#34d399';
+    c.fillText('POCKET READ · ✔', 16, 44);
+  } else {
+    c.fillText('BALL · ' + rps.toFixed(2) + ' RPS', 16, 26);
+    c.fillStyle = brake < -1 ? '#fbbf24' : '#e2e8f0';
+    c.fillText('SPEED ' + v.toFixed(0) + ' px/s' + (brake < -1 ? ' · DECEL' : ''), 16, 44);
+  }
+  // motion trail
+  const trail = window.__trail || [];
+  if(trail.length > 1){
+    for(let i=0;i<trail.length-1;i++){
+      const p=trail[i], q=trail[i+1];
+      c.strokeStyle='rgba(34,211,238,' + (0.07 + i*0.055).toFixed(2) + ')';
+      c.lineWidth=2;
+      c.beginPath(); c.moveTo(p.x,p.y); c.lineTo(q.x,q.y); c.stroke();
+    }
+  }
+  if(!ball){ c.restore(); return; }
+  // velocity vector + arrowhead
+  if(!locked && rps > 0.01 && trail.length > 1){
+    const p0 = trail[trail.length-2];
+    const len = Math.hypot(ball.x-p0.x, ball.y-p0.y);
+    if(len > 4){
+      const k = 3.4 / Math.max(1.2, len);
+      const ex = ball.x + (ball.x-p0.x)*k, ey = ball.y + (ball.y-p0.y)*k;
+      c.strokeStyle='rgba(251,191,36,.9)'; c.lineWidth=2.5;
+      c.beginPath(); c.moveTo(ball.x,ball.y); c.lineTo(ex,ey); c.stroke();
+      const a = Math.atan2(ey-ball.y, ex-ball.x);
+      c.fillStyle='rgba(251,191,36,.95)';
+      c.beginPath();
+      c.moveTo(ex + Math.cos(a)*9, ey + Math.sin(a)*9);
+      c.lineTo(ex + Math.cos(a+2.4)*6, ey + Math.sin(a+2.4)*6);
+      c.lineTo(ex + Math.cos(a-2.4)*6, ey + Math.sin(a-2.4)*6);
+      c.closePath(); c.fill();
+    }
+  }
+  // target reticle
+  const rr = locked ? 21 : 16;
+  c.strokeStyle = locked ? '#34d399' : '#22d3ee';
+  c.lineWidth = locked ? 3.5 : 2.5;
+  c.beginPath(); c.arc(ball.x, ball.y, rr, 0, Math.PI*2); c.stroke();
+  c.fillStyle = locked ? '#34d399' : '#22d3ee';
+  c.beginPath(); c.arc(ball.x, ball.y, 4.5, 0, Math.PI*2); c.fill();
+  c.strokeStyle='rgba(34,211,238,.85)'; c.lineWidth=1.5;
+  for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
+    c.beginPath();
+    c.moveTo(ball.x+dx*(rr+3), ball.y+dy*(rr+3));
+    c.lineTo(ball.x+dx*(rr+10), ball.y+dy*(rr+10));
+    c.stroke();
+  }
+  c.restore();
 }
 
 /* angle math: ball angle vs green-0 sector angle, from image center.
    Assumes the wheel is roughly centered in frame (the ring guides this). */
 function pocketFromAngle(ball){
-  const cv = $('vision');
+  const cv = rawCv;
   const c = cv.getContext('2d');
   const full = c.getImageData(0,0,VW,VH);
   const d = full.data;
@@ -426,7 +518,7 @@ async function readPocket(ball){
   readingPocket = true;
   try{
     setFill(62);
-    const cv = $('vision');
+    const cv = rawCv;
     const grab = document.createElement('canvas');
     grab.width = 240; grab.height = 240;
     const g = grab.getContext('2d');
@@ -529,16 +621,16 @@ function makeDemoCanvas(){
 }
 
 function drawDemoScene(){
+  const c0 = rawCv.getContext('2d');
+  c0.clearRect(0,0,VW,VH);
+  drawDemoSceneInto(rawCv);                 // raw scene -> analysis canvas
   const cv = $('vision');
-  cv.width = VW; cv.height = VH;      // ensure 480x480 backing store
-  drawDemoSceneInto(cv);
+  cv.width = VW; cv.height = VH;            // display canvas gets copy + filter
   const c = cv.getContext('2d');
-  const img = c.getImageData(0,0,VW,VH);
-  // apply the same vision filter look for consistency
-  // (drawVision is skipped in demo; apply cheap tint)
-  c.fillStyle='rgba(34,211,238,.05)';
+  c.clearRect(0,0,VW,VH);
+  c.drawImage(rawCv, 0, 0, VW, VH);
+  c.fillStyle='rgba(34,211,238,.06)';
   c.fillRect(0,0,VW,VH);
-  void(img);
 }
 
 function drawDemoSceneInto(c){
@@ -668,7 +760,7 @@ async function selfTest(){
   out.id='testout'; document.body.appendChild(out);
   const log = s => { out.textContent += s + '\n'; out.style.display='block'; };
   window.addEventListener('error', e => log('ERR ' + e.message + ' @line ' + e.lineno));
-  const cv = $('vision'); cv.width=VW; cv.height=VH;
+  const cv = rawCv; cv.width=VW; cv.height=VH;
   const g = cv.getContext('2d');
   const results = [];
 
