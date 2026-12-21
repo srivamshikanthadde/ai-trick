@@ -194,6 +194,8 @@ function stopScan(){
   if(window.__demoInt){ clearInterval(window.__demoInt); window.__demoInt = null; }
   if(demoRaf) cancelAnimationFrame(demoRaf);
   demoMode = false;
+  ballPrev = null; ballVel = 0; settleStreak = 0; trackLoss = 0; lastSeen = null;
+  ballOrbit.length = 0; prevRing = null; wheelRps = 0; window.__trail = [];
 }
 
 function restartScan(){ 
@@ -229,6 +231,8 @@ function tickTelemetry(){
 const VW = 480, VH = 480;             // internal square feed
 const rawCv = document.createElement('canvas'); rawCv.width = VW; rawCv.height = VH;   // analysis reads this (HUD-free)
 let demoMode = false, demoRaf = null, demoT = 0, demoRound = 0, demoBallAngle = 0, demoSpinSpeed = 0.55;
+let wheelAng = 0, wheelSpeed = 1.2, relAng = 0, relSpeed = 1.9, ballDropped = false;
+let prevRing = null, wheelRps = 0, wheelRpsLast = 0;
 const demoDie = { value:4, nextAt:0 };
 const demoWheel = { value:17, nextAt:0 };
 
@@ -332,109 +336,216 @@ function analyzeDie(){
 /* ---- wheel layout (standard single-zero sequence, 0..36) ---- */
 const WHEEL = [0,32,15,19,4,21,2,25,17,34,6,27,13,36,11,30,8,23,10,5,24,16,33,1,20,14,31,9,22,18,29,7,28,12,35,3,26];
 
-/* ---- wheel: track ball motion (speed + brake), lock when it settles ---- */
+/* ---- wheel: acquire ball anywhere, lock-on track, adaptive wheel geometry ---- */
 let ballPrev = null, ballVel = 0, settleStreak = 0, ballPrevT = 0;
-let trackLoss = 0;
+let trackLoss = 0, lastSeen = null;
+const ballOrbit = [];
 
-function analyzeWheel(){
-  const cv = rawCv;
-  const c = cv.getContext('2d');
-  const img = c.getImageData(Math.floor(VW*.06), Math.floor(VH*.06), Math.floor(VW*.88), Math.floor(VH*.88));
-  const W = img.width, H = img.height, d = img.data;
-  // ball orbits the wheel between hub and number ring: radius band in full-feed coords
-  const cxf = VW/2, cyf = VH/2;
-  let rLo = 128, rHi = 183;
-  if(trackLoss > 25){ rLo = 108; rHi = 197; }          // widen search if lost for a while
-  const ox = Math.floor(VW*.06), oy = Math.floor(VH*.06);
-  let best=null;
-  for(let y=2; y<H-2; y+=2){
-    for(let x=2; x<W-2; x+=2){
-      const fx = ox + x, fy = oy + y;
-      const r = Math.hypot(fx-cxf, fy-cyf);
-      if(r < rLo || r > rHi) continue;
-      const j=(y*W+x)*4;
-      const r2=d[j],g=d[j+1],b=d[j+2];
-      const bright = r2+g+b;
-      if(bright < 620) continue;                 // near-white ball
-      const col = Math.max(r2,g,b) - Math.min(r2,g,b);
-      if(col > 90) continue;                     // skip colored sectors
-      if(!best || bright>best.b) best={x,y,b:bright};
+function acquireBall(){
+  // find the brightest near-white neutral cluster anywhere in frame
+  const c = rawCv.getContext('2d');
+  const img = c.getImageData(0, 0, VW, VH);
+  const d = img.data;
+  let bx = 0, by = 0, bN = 0, bestSum = 0;
+  // pass 1: brightest candidate pixel
+  for(let y=4; y<VH; y+=3){
+    for(let x=4; x<VW; x+=3){
+      const j = (y*VW + x)*4;
+      const r = d[j], g = d[j+1], b = d[j+2];
+      const bright = r+g+b;
+      const col = Math.max(r,g,b) - Math.min(r,g,b);
+      if(bright < 540 || col > 70) continue;
+      if(bright > bestSum){ bestSum = bright; bx = x; by = y; }
     }
   }
-  const tnow = performance.now();
-  if(!best){
-    trackLoss++;
-    settleStreak = Math.max(0, settleStreak-2); ballPrev=null; ballVel=0;
-    setScanSub(trackLoss > 25 ? 'searching ball (wide range)…' : 'acquiring ball…');
-    drawTrackHUD(null, 0, 0, 0, false);
-    return;
+  if(bestSum < 540) return null;
+  // pass 2: centroid of candidate cluster around that pixel
+  let sx = 0, sy = 0, n = 0;
+  for(let y=Math.max(0,by-24); y<Math.min(VH,by+24); y++){
+    for(let x=Math.max(0,bx-24); x<Math.min(VW,bx+24); x++){
+      const j = (y*VW + x)*4;
+      const r = d[j], g = d[j+1], b = d[j+2];
+      const bright = r+g+b;
+      const col = Math.max(r,g,b) - Math.min(r,g,b);
+      if(bright >= 540 && col <= 70){ sx += x; sy += y; n++; }
+    }
   }
-  trackLoss = 0;
-  const b = {x: best.x + ox, y: best.y + oy, t: tnow};
+  if(n < 6) return null;
+  return { x: sx/n, y: sy/n, n };
+}
+
+/* adapt wheel center/radius from the ball's orbit (several positions) */
+function wheelGeometry(){
+  if(ballOrbit.length >= 6){
+    let cx = 0, cy = 0;
+    for(const p of ballOrbit){ cx += p.x; cy += p.y; }
+    cx /= ballOrbit.length; cy /= ballOrbit.length;
+    let rs = 0;
+    for(const p of ballOrbit) rs += Math.hypot(p.x-cx, p.y-cy);
+    const r = rs / ballOrbit.length;
+    return { cx, cy, r };
+  }
+  return null;
+}
+
+function analyzeWheel(){
+  const tnow = performance.now();
+  let b = null;
+  if(lastSeen){
+    // lock-on: search a small window around previous position first
+    const c = rawCv.getContext('2d');
+    const w = 44;
+    const img = c.getImageData(Math.max(0,lastSeen.x-w), Math.max(0,lastSeen.y-w), Math.min(VW,lastSeen.x+w+1) - Math.max(0,lastSeen.x-w), Math.min(VH,lastSeen.y+w+1) - Math.max(0,lastSeen.y-w));
+    const d = img.data, W = img.width, H = img.height;
+    let sx=0, sy=0, n=0;
+    for(let y=2;y<H;y+=2) for(let x=2;x<W;x+=2){
+      const j=(y*W+x)*4;
+      const r=d[j],g=d[j+1],bb=d[j+2];
+      const bright=r+g+bb, col=Math.max(r,g,bb)-Math.min(r,g,bb);
+      if(bright >= 500 && col <= 70){ sx+=x; sy+=y; n++; }
+    }
+    if(n >= 3){
+      b = { x: Math.max(0,lastSeen.x-w) + sx/n, y: Math.max(0,lastSeen.y-w) + sy/n };
+    }
+  }
+  if(!b){
+    b = acquireBall();                          // global re-acquisition
+    if(b && b.n < 10) b = null;                 // require a solid blob
+    if(!b){ trackLoss++; settleStreak = Math.max(0, settleStreak-2); ballPrev = null; ballVel = 0;
+      setScanSub(trackLoss > 20 ? 'searching… check light on the ball' : 'acquiring ball…');
+      drawTrackHUD(null, 0, 0, 0, false, 0);
+      return;
+    }
+    trackLoss = 0;
+  }
+  lastSeen = { x: b.x, y: b.y };
   (window.__trail = window.__trail || []).push({x:b.x, y:b.y});
   if(window.__trail.length > 16) window.__trail.shift();
+
+  // orbit history drives adaptive wheel geometry
+  ballOrbit.push(b); if(ballOrbit.length > 26) ballOrbit.shift();
+  const wc = wheelGeometry();
 
   let v = 0, rps = 0, brake = 0;
   if(ballPrev){
     const dtms = Math.max(8, tnow - ballPrevT);
     const moved = Math.hypot(b.x-ballPrev.x, b.y-ballPrev.y);
-    v = moved / dtms * 1000;                              // px/sec
-    const a1 = Math.atan2(b.y-cyf, b.x-cxf);
-    const a0 = Math.atan2(ballPrev.y-cyf, ballPrev.x-cxf);
-    let dang = (a1 - a0); while(dang >  Math.PI) dang -= Math.PI*2; while(dang < -Math.PI) dang += Math.PI*2;
-    rps = Math.abs(dang) / (Math.PI*2) * (1000/dtms);      // rotations/sec
+    v = moved / dtms * 1000;
+    if(wc){
+      const a1 = Math.atan2(b.y-wc.cy, b.x-wc.cx);
+      const a0 = Math.atan2(ballPrev.y-wc.cy, ballPrev.x-wc.cx);
+      let dang = (a1 - a0); while(dang >  Math.PI) dang -= Math.PI*2; while(dang < -Math.PI) dang += Math.PI*2;
+      rps = Math.abs(dang) / (Math.PI*2) * (1000/dtms);
+    }
     brake = ballVel ? v - ballVel : 0;
     ballVel = v;
-    window.__track = {rps, v: v|0, brake: brake|0};
-
     if(v < 40 && moved < 9){ settleStreak++; } else { settleStreak = Math.max(0, settleStreak-2); }
+    // wide-arc anomaly guard: ball should orbit near a stable radius
+    if(wc && Math.abs(Math.hypot(b.x-wc.cx, b.y-wc.cy) - wc.r) > wc.r*0.55){
+      settleStreak = Math.max(0, settleStreak-2);   // likely a false blob (e.g., rim digit)
+    }
   }
   ballPrev = b; ballPrevT = tnow;
 
-  if(settleStreak >= 2){                               // ball stopped in a pocket
+  // ---- WHEEL rotation speed: ring correlation at the measured inner ring ----
+  const wRps = measureWheelSpin(wc);
+
+  if(settleStreak >= 2){
     settleStreak = 0; ballPrev = null;
-    setScanSub('ball settled · reading pocket…');
-    const n = pocketFromAngle(b) ?? NaN;              // read pixels BEFORE drawing HUD
+    const n = pocketFromAngle(b, wc);             // read pixels BEFORE drawing HUD
     if(n !== undefined && n !== null && !isNaN(n) && n>=0 && n<=36 && n===Math.round(n)){
       window.__pocketMethod = 'angle';
-      drawTrackHUD(b, 0, 0, 0, true);
+      drawTrackHUD(b, rps, v, brake, true, wRps);
       announceDaily(n, 'POCKET ' + n);
     } else {
       window.__pocketMethod = 'ocr';
-      drawTrackHUD(b, 0, 0, 0, true);
+      drawTrackHUD(b, rps, v, brake, true, wRps);
       readPocket(b);
     }
   } else {
-    drawTrackHUD(b, rps, v, brake, false);
-    setScanSub('tracking: ' + rps.toFixed(2) + ' rps' + (brake < -1 ? ' · decelerating' : (rps > 0 ? ' · steady' : ' · coasting')));
+    drawTrackHUD(b, rps, v, brake, false, wRps);
+    setScanSub('wheel ' + (wRps > 0.004 ? Math.abs(wRps).toFixed(2)+' rps' : 'stopping…') + ' · ball ' + rps.toFixed(2) + ' rps' + (brake < -1 ? ' · decel' : ''));
   }
 }
 
+/* measure wheel rotation: 1D color signature on an inner ring, circular cross-correlation */
+function measureWheelSpin(wc){
+  const N = 256;
+  const c = rawCv.getContext('2d');
+  const full = c.getImageData(0, 0, VW, VH).data;
+  let cx0 = VW/2, cy0 = VH/2, R = 112;
+  if(wc && wc.r > 40){
+    cx0 = wc.cx; cy0 = wc.cy;
+    R = Math.min(wc.r * 0.72, 190);               // between hub and number ring
+  }
+  const sig = new Float32Array(N);
+  for(let i=0;i<N;i++){
+    const a = i/N*Math.PI*2;
+    const x = (cx0 + Math.cos(a)*R)|0, y = (cy0 + Math.sin(a)*R)|0;
+    if(x<0||y<0||x>=VW||y>=VH){ sig[i]=0; continue; }
+    const j = (y*VW + x)*4;
+    const r = full[j], g = full[j+1], b = full[j+2];
+    sig[i] = r - 0.5*g - 0.5*b;
+  }
+  if(prevRing){
+    const M = 110;
+    let best = -1e18, bestK = 0;
+    for(let k=-M; k<=M; k++){
+      let dot = 0;
+      for(let i=0;i<N;i++){
+        const jj = (i + k + N) % N;
+        dot += sig[i] * prevRing[jj];
+      }
+      if(dot > best){ best = dot; bestK = k; }
+    }
+    if(best > 4){
+      const pNow = performance.now();
+      const dT = Math.max(8, pNow - (measureWheelSpin._t || pNow));
+      measureWheelSpin._t = pNow;
+      const ang = bestK / N * Math.PI * 2;
+      const est = ang / (Math.PI*2) * (1000/dT);
+      if(Math.abs(est) < 5){                      // reject impossible jumps
+        const alpha = 0.45;
+        wheelRps = wheelRps === 0 ? est : (est * alpha + wheelRps * (1-alpha));
+        wheelRpsLast = wheelRps;
+      }
+    }
+  } else {
+    measureWheelSpin._t = performance.now();
+  }
+  prevRing = sig;
+  if(Math.abs(wheelRps) < 0.004) wheelRps = 0;
+  return wheelRps;
+}
+
 /* radar-style tracker overlay drawn on the vision feed */
-function drawTrackHUD(ball, rps, v, brake, locked){
+function drawTrackHUD(ball, rps, v, brake, locked, wRps){
   const cv = $('vision');
   const c = cv.getContext('2d');
   c.save();
   // speed panel (top-left)
   c.fillStyle='rgba(5,10,20,.75)';
-  c.fillRect(8,8,168,46);
+  c.fillRect(8,8,208,50);
   c.lineWidth=1; c.strokeStyle='rgba(34,211,238,.35)';
-  c.strokeRect(8.5,8.5,167,45);
+  c.strokeRect(8.5,8.5,207,49);
   c.font='700 13px Menlo,Monaco,monospace';
   c.textAlign='left';
-  c.fillStyle='#22d3ee';
+  const wr = (wRps !== undefined && Math.abs(wRps) > 0.004) ? Math.abs(wRps).toFixed(2) + ' rps' : 'stopping…';
   if(!ball){
-    c.fillText('BALL · ACQUIRING…', 16, 26);
-    c.fillStyle='#64748b';
-    c.fillText('SPEED · — px/s', 16, 44);
+    c.fillStyle='#22d3ee';
+    c.fillText('WHEEL ' + wr, 16, 26);
+    c.fillStyle='#fbbf24';
+    c.fillText('BALL · ACQUIRING…', 16, 46);
   } else if(locked){
+    c.fillStyle='#34d399';
     c.fillText('BALL · LOCKED ▣', 16, 26);
     c.fillStyle='#34d399';
-    c.fillText('POCKET READ · ✔', 16, 44);
+    c.fillText('WHEEL ' + wr + ' · READ ✔', 16, 46);
   } else {
-    c.fillText('BALL · ' + rps.toFixed(2) + ' RPS', 16, 26);
+    c.fillStyle='#22d3ee';
+    c.fillText('WHEEL ' + wr, 16, 26);
     c.fillStyle = brake < -1 ? '#fbbf24' : '#e2e8f0';
-    c.fillText('SPEED ' + v.toFixed(0) + ' px/s' + (brake < -1 ? ' · DECEL' : ''), 16, 44);
+    c.fillText('BALL ' + rps.toFixed(2) + ' rps · ' + v.toFixed(0) + ' px/s' + (brake < -1 ? ' · DECEL' : ''), 16, 46);
   }
   // motion trail
   const trail = window.__trail || [];
@@ -484,22 +595,28 @@ function drawTrackHUD(ball, rps, v, brake, locked){
 
 /* angle math: ball angle vs green-0 sector angle, from image center.
    Assumes the wheel is roughly centered in frame (the ring guides this). */
-function pocketFromAngle(ball){
+function pocketFromAngle(ball, wc){
   const cv = rawCv;
   const c = cv.getContext('2d');
   const full = c.getImageData(0,0,VW,VH);
   const d = full.data;
-  const cx = VW/2, cy = VH/2;
-  // find green 0 sector centroid
+  let cx = VW/2, cy = VH/2, rLo = 40, rHi = 240;
+  if(wc && wc.r > 40){
+    cx = wc.cx; cy = wc.cy;
+    rLo = wc.r*0.55; rHi = wc.r*1.5;          // sample green only inside the wheel ring zone
+  }
+  // find green 0 sector centroid (bounded annulus keeps digits/rim out)
   let gx=0, gy=0, gn=0;
-  for(let y=Math.floor(VH*.15); y<VH-Math.floor(VH*.15); y+=2){
-    for(let x=Math.floor(VW*.12); x<VW-Math.floor(VW*.12); x+=2){
+  for(let y=Math.max(4,Math.floor(cy-rHi)); y<Math.min(VH-3,Math.ceil(cy+rHi)); y+=2){
+    for(let x=Math.max(4,Math.floor(cx-rHi)); x<Math.min(VW-3,Math.ceil(cx+rHi)); x+=2){
+      const rr = Math.hypot(x-cx, y-cy);
+      if(rr < rLo || rr > rHi) continue;
       const j=(y*VW+x)*4;
       const r=d[j], g=d[j+1], b=d[j+2];
       if(g > 110 && r < 75 && b < 95 && (g-r) > 45){ gx+=x; gy+=y; gn++; }
     }
   }
-  if(gn < 40) return null;                    // no clear green sector visible
+  if(gn < 30) return null;                    // no clear green sector visible
   const ga = Math.atan2(gy/gn - cy, gx/gn - cx);
   const ba = Math.atan2(ball.y - cy, ball.x - cx);
   const seg = Math.PI*2/37;
@@ -666,56 +783,63 @@ function drawDemoDie(g){
   g.restore();
 }
 function drawDemoWheel(g){
-  if(demoT > demoWheel.nextAt){
-    demoWheel.value = Math.floor(Math.random()*37);
-    demoWheel.nextAt = demoT + 3600;
-  }
-  const cx=VW/2, cy=VH/2, R=210;
-  const colors=[0,32,15,19,4,21,2,25,17,34,6,27,13,36,11,30,8,23,10,5,24,16,33,1,20,14,31,9,22,18,29,7,28,12,35,3,26];
   const N=37, seg=Math.PI*2/N;
+  const cx=VW/2, cy=VH/2, R=210;
+  // ---- round state machine ----
+  if(demoT > demoWheel.nextAt){
+    demoWheel.value = -1;                       // value decided at drop
+    demoWheel.nextAt = demoT + 4000;           // round length
+    wheelSpeed = 1.15; relSpeed = 2.1;         // wheel + ball spin-up
+    ballDropped = false;
+  }
+  // wheel: spin with decay
+  if(wheelSpeed > 0.012){
+    wheelAng += wheelSpeed;
+    wheelSpeed *= 0.95;
+  } else {
+    wheelSpeed = 0;
+  }
+  // ball: independent spin that decays; drops into a pocket when slow enough
+  if(!ballDropped){
+    relAng += relSpeed;
+    relSpeed *= 0.942;
+    if(relSpeed <= 0.14){
+      const seg2 = Math.PI*2/37;
+      const pockets = Math.round(relAng / seg2);
+      relAng = pockets * seg2;                  // centered in a pocket
+      demoWheel.value = WHEEL[((Math.round((wheelAng + relAng)/seg2) % 37) + 37) % 37];
+      ballDropped = true;
+    }
+  }
+  demoBallAngle = wheelAng + relAng;            // ball rides the wheel after drop
+
+  // sectors rotate with the wheel
+  g.save();
+  g.translate(cx, cy);
+  g.rotate(wheelAng);
   for(let i=0;i<N;i++){
-    const col = i===0 ? '#159947' : (colors.indexOf(i)%2 ? '#c62828' : '#15181f');
+    const col = i===0 ? '#159947' : (WHEEL[i]%2 ? '#c62828' : '#15181f');
     g.fillStyle=col;
     g.beginPath();
-    g.moveTo(cx,cy);
-    g.arc(cx,cy,R, i*seg - Math.PI/2, (i+1)*seg - Math.PI/2);
+    g.moveTo(0,0);
+    g.arc(0,0,R, i*seg - Math.PI/2, (i+1)*seg - Math.PI/2);
     g.closePath(); g.fill();
   }
-  g.fillStyle='#05070f'; g.beginPath(); g.arc(cx,cy,58,0,Math.PI*2); g.fill();
+  g.fillStyle='#05070f'; g.beginPath(); g.arc(0,0,58,0,Math.PI*2); g.fill();
   g.fillStyle='#e2e8f0'; g.font='700 19px sans-serif'; g.textAlign='center'; g.textBaseline='middle';
   for(let i=0;i<N;i++){
     const a=i*seg - Math.PI/2 + seg/2, rr=R-17;
-    g.save(); g.translate(cx+Math.cos(a)*rr, cy+Math.sin(a)*rr);
-    g.rotate(a+Math.PI/2);
-    g.fillText(String(colors[i]),0,0);
+    g.save(); g.translate(Math.cos(a)*rr, Math.sin(a)*rr);
+    g.rotate(a + Math.PI/2);
+    g.fillText(String(WHEEL[i]),0,0);
     g.restore();
   }
-  // ball: spins fast, decays, then locks onto the winning pocket
-  if(demoT > demoWheel.nextAt){
-    demoWheel.value = Math.floor(Math.random()*37);
-    demoWheel.nextAt = demoT + 3600;     // round length: ~3.6s of spin + settle
-    demoSpinSpeed = 0.55;
-  }
-  if(demoSpinSpeed > 0.012){
-    demoBallAngle += demoSpinSpeed;
-    demoSpinSpeed *= 0.948;
-  } else {
-    demoBallAngle = ((colors.indexOf(demoWheel.value))*seg - Math.PI/2) + seg/2;
-    demoSpinSpeed = 0;
-  }
+  g.restore();
+  // ball (absolute position)
   const br= R - 58;
   g.fillStyle='#ffffff';
   g.beginPath(); g.arc(cx+Math.cos(demoBallAngle)*br, cy+Math.sin(demoBallAngle)*br, 11, 0, Math.PI*2); g.fill();
 }
-
-/* ---------------- HIDDEN OVERRIDE (long-press) ---------------- */
-let pressTimer=null;
-document.addEventListener('pointerdown', e=>{
-  if($('stage').classList.contains('hidden')) return;
-  pressTimer = setTimeout(()=>openOverride(), 1100);
-});
-document.addEventListener('pointerup', ()=>clearTimeout(pressTimer));
-document.addEventListener('pointercancel', ()=>clearTimeout(pressTimer));
 
 function openOverride(){
   if($('override').style.display === 'flex') return;
@@ -783,7 +907,8 @@ async function selfTest(){
   mode='wheel'; demoRound=1;
   const wv = 17; demoT=100; demoWheel.value=wv; demoWheel.nextAt=demoT+500;
   currentResult=null; settleStreak=0; ballPrev=null; ballVel=0; ballPrevT=0;
-  { const segT = Math.PI*2/37; demoSpinSpeed = 0; demoBallAngle = WHEEL.indexOf(wv)*segT - Math.PI/2 + segT/2; }
+  { const segT = Math.PI*2/37; wheelAng = 0; relAng = WHEEL.indexOf(wv)*segT - Math.PI/2 + segT/2;
+    wheelSpeed = 0; relSpeed = 0; ballDropped = true; demoWheel.nextAt = 9999999; demoWheel.value = wv; }
   g.clearRect(0,0,VW,VH); drawDemoSceneInto(cv);
   for(let i=0;i<6;i++){ analyzeWheel(); await sleep(50); }
   log('WHEEL: ball + angle anchor… ' + JSON.stringify(window.__angleInfo));
