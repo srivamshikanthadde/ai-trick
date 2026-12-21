@@ -341,37 +341,52 @@ let ballPrev = null, ballVel = 0, settleStreak = 0, ballPrevT = 0;
 let trackLoss = 0, lastSeen = null;
 const ballOrbit = [];
 
-function acquireBall(){
-  // find the brightest near-white neutral cluster anywhere in frame
+/* candidate filters: white ball (bright+neutral) or red ball (saturated red) */
+function isWhiteBall(r,g,b){ const col = Math.max(r,g,b)-Math.min(r,g,b); return (r+g+b) >= 520 && col <= 80; }
+
+/* cluster around a seed; require compact roundish blob of ball-ish size */
+function clusterAround(seed, filter){
   const c = rawCv.getContext('2d');
   const img = c.getImageData(0, 0, VW, VH);
   const d = img.data;
-  let bx = 0, by = 0, bN = 0, bestSum = 0;
-  // pass 1: brightest candidate pixel
-  for(let y=4; y<VH; y+=3){
-    for(let x=4; x<VW; x+=3){
+  const x0 = Math.max(0, seed.x-30), y0 = Math.max(0, seed.y-30);
+  const x1 = Math.min(VW, seed.x+30), y1 = Math.min(VH, seed.y+30);
+  let sx = 0, sy = 0, n = 0, minX = 1e9, maxX = -1, minY = 1e9, maxY = -1;
+  for(let y=y0; y<y1; y++){
+    for(let x=x0; x<x1; x++){
       const j = (y*VW + x)*4;
-      const r = d[j], g = d[j+1], b = d[j+2];
-      const bright = r+g+b;
-      const col = Math.max(r,g,b) - Math.min(r,g,b);
-      if(bright < 540 || col > 70) continue;
-      if(bright > bestSum){ bestSum = bright; bx = x; by = y; }
+      if(!filter(d[j], d[j+1], d[j+2])) continue;
+      sx+=x; sy+=y; n++;
+      if(x<minX)minX=x; if(x>maxX)maxX=x; if(y<minY)minY=y; if(y>maxY)maxY=y;
     }
   }
-  if(bestSum < 540) return null;
-  // pass 2: centroid of candidate cluster around that pixel
-  let sx = 0, sy = 0, n = 0;
-  for(let y=Math.max(0,by-24); y<Math.min(VH,by+24); y++){
-    for(let x=Math.max(0,bx-24); x<Math.min(VW,bx+24); x++){
-      const j = (y*VW + x)*4;
-      const r = d[j], g = d[j+1], b = d[j+2];
-      const bright = r+g+b;
-      const col = Math.max(r,g,b) - Math.min(r,g,b);
-      if(bright >= 540 && col <= 70){ sx += x; sy += y; n++; }
-    }
-  }
-  if(n < 6) return null;
+  if(n < 40) return null;                         // too small to be the ball
+  const w = maxX-minX+1, h = maxY-minY+1;
+  const round = Math.min(w,h)/Math.max(w,h);
+  const rmax = Math.max(w,h)/2;
+  const fill = n / (Math.PI*rmax*rmax);
+  if(round < 0.5 || fill < 0.5) return null;      // digit/sector shapes rejected
+  if(n > 2600) return null;                       // too big — that's a sector, not the ball
   return { x: sx/n, y: sy/n, n };
+}
+
+function acquireBall(){
+  const c = rawCv.getContext('2d');
+  const img = c.getImageData(0, 0, VW, VH);
+  const d = img.data;
+  let wSeed = null, wScore = 0;
+  for(let y=2; y<VH; y+=3){
+    for(let x=2; x<VW; x+=3){
+      const j = (y*VW + x)*4;
+      const r = d[j], g = d[j+1], b = d[j+2];
+      const bright = r+g+b;
+      if(isWhiteBall(r,g,b) && bright > wScore){ wScore = bright; wSeed = {x, y}; }
+    }
+  }
+  if(!wSeed) return null;
+  const wb = clusterAround(wSeed, isWhiteBall);
+  if(!wb) return null;
+  return { ...wb, type:'white' };
 }
 
 /* adapt wheel center/radius from the ball's orbit (several positions) */
@@ -392,20 +407,23 @@ function analyzeWheel(){
   const tnow = performance.now();
   let b = null;
   if(lastSeen){
-    // lock-on: search a small window around previous position first
+    // lock-on: search a small window around previous position first (same ball color type)
     const c = rawCv.getContext('2d');
-    const w = 44;
-    const img = c.getImageData(Math.max(0,lastSeen.x-w), Math.max(0,lastSeen.y-w), Math.min(VW,lastSeen.x+w+1) - Math.max(0,lastSeen.x-w), Math.min(VH,lastSeen.y+w+1) - Math.max(0,lastSeen.y-w));
+    const w = 46;
+    const x0 = Math.max(0,lastSeen.x-w), y0 = Math.max(0,lastSeen.y-w);
+    const x1 = Math.min(VW,lastSeen.x+w+1), y1 = Math.min(VH,lastSeen.y+w+1);
+    const img = c.getImageData(x0, y0, x1-x0, y1-y0);
     const d = img.data, W = img.width, H = img.height;
-    let sx=0, sy=0, n=0;
+    const filter = isWhiteBall;   // white ball tracking (red auto-lock caused sector grabs)
+    let sx=0, sy=0, n=0, minX=1e9, maxX=-1, minY=1e9, maxY=-1;
     for(let y=2;y<H;y+=2) for(let x=2;x<W;x+=2){
       const j=(y*W+x)*4;
-      const r=d[j],g=d[j+1],bb=d[j+2];
-      const bright=r+g+bb, col=Math.max(r,g,bb)-Math.min(r,g,bb);
-      if(bright >= 500 && col <= 70){ sx+=x; sy+=y; n++; }
+      if(!filter(d[j],d[j+1],d[j+2])) continue;
+      sx+=x; sy+=y; n++;
+      if(x<minX)minX=x; if(x>maxX)maxX=x; if(y<minY)minY=y; if(y>maxY)maxY=y;
     }
-    if(n >= 3){
-      b = { x: Math.max(0,lastSeen.x-w) + sx/n, y: Math.max(0,lastSeen.y-w) + sy/n };
+    if(n >= 10 && n <= 2600){
+      b = { x: x0 + sx/n, y: y0 + sy/n, type: lastSeen.type };
     }
   }
   if(!b){
@@ -534,7 +552,7 @@ function drawTrackHUD(ball, rps, v, brake, locked, wRps){
   if(!ball){
     c.fillStyle='#22d3ee';
     c.fillText('WHEEL ' + wr, 16, 26);
-    c.fillStyle='#fbbf24';
+    c.fillStyle='#7dd3fc';
     c.fillText('BALL · ACQUIRING…', 16, 46);
   } else if(locked){
     c.fillStyle='#34d399';
