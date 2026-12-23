@@ -42,6 +42,12 @@
   #stats{position:absolute;top:10px;left:10px;font-size:10px;color:#94a3b8;letter-spacing:.05em;line-height:1.7}
   #backTop{position:absolute;top:10px;right:10px;background:rgba(15,23,42,.75);border:1px solid var(--line);color:var(--dim);
     font-size:11px;padding:7px 12px;border-radius:20px;letter-spacing:.1em;cursor:pointer;z-index:5}
+  #zoomUI{position:absolute;right:12px;bottom:12px;z-index:6;display:flex;gap:6px;align-items:center}
+  .zbtn{background:rgba(11,18,32,.85);border:1px solid var(--line);color:var(--txt);font-size:15px;font-weight:700;
+    width:40px;height:40px;border-radius:12px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .zbtn.active{border-color:var(--cyan);color:var(--cyan);box-shadow:0 0 10px rgba(34,211,238,.35)}
+  .zbtn:active{transform:scale(.94)}
+  #zFit{width:auto;font-size:11px;padding:0 12px;letter-spacing:.1em}
   /* ---------- REVEAL ---------- */
   #reveal{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
     background:radial-gradient(circle at 50% 40%, #0c1a2e 0%, #05070f 75%);z-index:10;text-align:center;padding:20px}
@@ -98,6 +104,11 @@
     <div class="ring hidden" id="ring"><div class="lbl">ALIGN TARGET IN RING</div></div>
     <button id="backTop" onclick="goLanding()">✕ EXIT</button>
     <div id="stats"></div>
+    <div id="zoomUI">
+      <button id="zFit" class="zbtn active" onclick="setView('fit')">FIT</button>
+      <button id="zMinus" class="zbtn" onclick="zoom('out')">−</button>
+      <button id="zPlus" class="zbtn" onclick="zoom('in')">+</button>
+    </div>
     <div id="scanUI">
       <div id="scanTitle">ANALYZING…</div>
       <div id="scanSub">Building physics model</div>
@@ -156,6 +167,8 @@ async function startMode(m){
   $('ring').classList.toggle('hidden', m === 'wheel');
   setScanTitle('ANALYZING…');
   setScanSub('Building physics model');
+  $('zPlus').textContent = '+ ' + Math.round(ZOOM_STEPS[1]*100) + '%';
+  $('zMinus').textContent = '− ' + Math.round(ZOOM_STEPS[1]*100) + '%';
   setFill(8);
   $('stats').textContent = '';
 
@@ -195,7 +208,7 @@ function stopScan(){
   if(demoRaf) cancelAnimationFrame(demoRaf);
   demoMode = false;
   ballPrev = null; ballVel = 0; settleStreak = 0; trackLoss = 0; lastSeen = null;
-  ballOrbit.length = 0; prevRing = null; wheelRps = 0; window.__trail = [];
+  ballOrbit.length = 0; prevRing = null; wheelRps = 0; window.__trail = []; relPocketHist = [];
 }
 
 function restartScan(){ 
@@ -231,6 +244,23 @@ function tickTelemetry(){
 const VW = 480, VH = 480;             // internal square feed
 const rawCv = document.createElement('canvas'); rawCv.width = VW; rawCv.height = VH;   // analysis reads this (HUD-free)
 let demoMode = false, demoRaf = null, demoT = 0, demoRound = 0, demoBallAngle = 0, demoSpinSpeed = 0.55;
+const ZOOM_STEPS = [1.0, 1.45, 2.0, 2.9];
+let viewMode = 'fit';        // 'fit' = whole camera shown, OR a square-crop zoom
+let zoomIdx = 0;             // only used in 'crop' mode
+function setView(m){
+  viewMode = m; zoomIdx = 0;
+  $('zFit').classList.toggle('active', m==='fit');
+  $('zPlus').classList.toggle('active', m==='crop');
+  $('zMinus').classList.toggle('active', m==='crop');
+}
+function zoom(dir){
+  if(viewMode !== 'crop'){ setView('crop'); return; }
+  zoomIdx = Math.max(0, Math.min(ZOOM_STEPS.length-1, zoomIdx + (dir==='in' ? 1 : -1)));
+  $('zPlus').classList.toggle('active', true);
+  const pct = Math.round(100/ZOOM_STEPS[zoomIdx]);
+  $('zPlus').textContent = '+ ' + Math.round(ZOOM_STEPS[zoomIdx]*100) + '%';
+  $('zMinus').textContent = '− ' + Math.round(ZOOM_STEPS[zoomIdx]*100) + '%';
+}
 let wheelAng = 0, wheelSpeed = 1.2, relAng = 0, relSpeed = 1.9, ballDropped = false;
 let prevRing = null, wheelRps = 0, wheelRpsLast = 0;
 const demoDie = { value:4, nextAt:0 };
@@ -245,13 +275,22 @@ function captureAndAnalyze(){
 }
 
 function drawVision(src){
-  // cover-crop the camera frame into the square analysis canvas (no geometric distortion)
+  // draw the camera into the square canvas WITHOUT geometric distortion
+  //  - 'fit'  : show the ENTIRE camera feed (whole wheel fits, circular) + zoom-out
+  //  - 'crop' : centered square crop at a zoom step (still circular)
   const sw = src.videoWidth || src.width || VW, sh = src.videoHeight || src.height || VH;
-  const side = Math.min(sw, sh);
-  const srcX = Math.floor((sw-side)/2), srcY = Math.floor((sh-side)/2);
   const c0 = rawCv.getContext('2d');
   c0.clearRect(0,0,VW,VH);
-  c0.drawImage(src, srcX, srcY, side, side, 0, 0, VW, VH);   // raw square frame for analysis
+  if(viewMode === 'fit'){
+    const scale = Math.min(VW/sw, VH/sh);
+    const dw = sw*scale, dh = sh*scale;
+    const dx = (VW-dw)/2, dy = (VH-dh)/2;
+    c0.drawImage(src, dx, dy, dw, dh);          // whole frame, letterboxed, circular
+  } else {
+    const side = Math.min(sw, sh) / ZOOM_STEPS[zoomIdx];
+    const srcX = (sw-side)/2, srcY = (sh-side)/2;
+    c0.drawImage(src, srcX, srcY, side, side, 0, 0, VW, VH);
+  }
   const cv = $('vision');
   cv.width = VW; cv.height = VH;
   const c = cv.getContext('2d');
@@ -342,7 +381,7 @@ const WHEEL = [0,32,15,19,4,21,2,25,17,34,6,27,13,36,11,30,8,23,10,5,24,16,33,1,
 
 /* ---- wheel: acquire ball anywhere, lock-on track, adaptive wheel geometry ---- */
 let ballPrev = null, ballVel = 0, settleStreak = 0, ballPrevT = 0;
-let trackLoss = 0, lastSeen = null;
+let trackLoss = 0, lastSeen = null, relPocketHist = [];
 const ballOrbit = [];
 
 /* candidate filters: white ball (bright+neutral) or red ball (saturated red) */
@@ -471,6 +510,34 @@ function analyzeWheel(){
 
   // ---- WHEEL rotation speed: ring correlation at the measured inner ring ----
   const wRps = measureWheelSpin(wc);
+
+  // ---- DROP detection: ball locks to a pocket RELATIVE to the wheel (works while wheel spins) ----
+  if(wc){
+    const ga = greenAngle(wc);
+    if(ga !== null){
+      const segA = Math.PI*2/37;
+      const ba = Math.atan2(b.y-wc.cy, b.x-wc.cx);
+      let p = Math.round((ba-ga)/segA); p = ((p%37)+37)%37;
+      relPocketHist.push(p);
+      if(relPocketHist.length > 24) relPocketHist.shift();
+      const n = relPocketHist.length;
+      if(n >= 5){
+        const tail = relPocketHist.slice(-4);
+        const stable = tail[0]===tail[1] && tail[1]===tail[2] && tail[2]===tail[3];
+        const variety = new Set(relPocketHist).size;
+        if(stable && variety >= 3){                 // it was spinning, now locked hard -> dropped
+          // source the number from the verified geometric read (same math, single source of truth)
+          const nn = pocketFromAngle(b, wc) ?? null;
+          const use = (nn !== null && !isNaN(nn) && nn>=0 && nn<=36) ? nn : p;
+          drawTrackHUD(b, rps, v, brake, true, wRps);
+          announceDaily(use, 'POCKET ' + use);
+          relPocketHist = [];
+          ballPrev = null;
+          return;
+        }
+      }
+    }
+  }
 
   if(settleStreak >= 2){
     settleStreak = 0; ballPrev = null;
@@ -613,6 +680,28 @@ function drawTrackHUD(ball, rps, v, brake, locked, wRps){
     c.stroke();
   }
   c.restore();
+}
+
+/* find the green-0 sector angle (the rotation-proof anchor) */
+function greenAngle(wc){
+  const cv = rawCv;
+  const c = cv.getContext('2d');
+  const full = c.getImageData(0,0,VW,VH);
+  const d = full.data;
+  let cx = VW/2, cy = VH/2, rLo = 40, rHi = 240;
+  if(wc && wc.r > 40){ cx = wc.cx; cy = wc.cy; rLo = wc.r*0.55; rHi = wc.r*1.5; }
+  let gx=0, gy=0, gn=0;
+  for(let y=Math.max(4,Math.floor(cy-rHi)); y<Math.min(VH-3,Math.ceil(cy+rHi)); y+=2){
+    for(let x=Math.max(4,Math.floor(cx-rHi)); x<Math.min(VW-3,Math.ceil(cx+rHi)); x+=2){
+      const rr = Math.hypot(x-cx, y-cy);
+      if(rr < rLo || rr > rHi) continue;
+      const j=(y*VW+x)*4;
+      const r=d[j], g=d[j+1], b=d[j+2];
+      if(g > 110 && r < 75 && b < 95 && (g-r) > 45){ gx+=x; gy+=y; gn++; }
+    }
+  }
+  if(gn < 30) return null;
+  return Math.atan2(gy/gn - cy, gx/gn - cx);
 }
 
 /* angle math: ball angle vs green-0 sector angle, from image center.
